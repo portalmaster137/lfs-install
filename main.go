@@ -72,7 +72,7 @@ func run(args []string) int {
 		defer stop()
 		var err error
 		if mode == "prefetch" {
-			err = prefetchSources(ctx, c.CacheDir, os.Stdout)
+			err = prefetchSources(ctx, c.CacheDir, c.Sources, os.Stdout)
 		} else {
 			err = stageSources(ctx, c, *target, os.Stdout)
 		}

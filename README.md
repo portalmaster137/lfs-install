@@ -7,7 +7,7 @@ A Go terminal installer in development for **Linux From Scratch 13.1-systemd**. 
 - Interactive menu for storage, parallel builds, test policy, system settings, boot and source cache.
 - Read-only disk discovery and a custom GPT layout editor. Add, remove, and reorder entries and configure each one's type, size, and LFS-relative mount point. The review shows the GPT order separately from the mount order.
 - Preliminary host checks, JSON config save/load and text or JSON plan output. Configs contain no credentials. Saving a config creates a new file and never overwrites an existing one.
-- Explicit `prefetch` and `stage-sources` commands verify and prepare the pinned base LFS archives and patches. Menu, `doctor`, and `plan` never download anything.
+- **Sources** lets you choose individual downloads or the release bundle and select an LFS package mirror. `prefetch` and `install` use the same source settings; menu, `doctor`, and `plan` never download anything.
 - The explicit `install` command checks the host, applies a reviewed GPT layout to a blank disk, mounts the target, downloads directly into target `/sources`, and builds Binutils pass 1 as an unprivileged user. It does **not** produce a bootable LFS system yet.
 
 ## First check (on the test machine)
@@ -59,15 +59,30 @@ The command shows the disk identity and exact layout again. For a negative check
 
 The installer downloads the pinned sources into `/mnt/lfs/sources`, builds Binutils pass 1 from that workspace, and attempts to unmount in reverse order. Inspect `/.lfs-install/install.log` and `/.lfs-install/config.json` on the target root after remounting it. Binutils should be present under `/tools/bin`; no kernel, GRUB, `fstab`, or bootable base system is produced yet. A failed run may leave a partial target. Automatic resume is not implemented, and `install` will refuse to reformat a nonblank target.
 
+## Source method and mirrors
+
+As described in [LFS §3.1](https://www.linuxfromscratch.org/lfs/view/stable-systemd/chapter03/introduction.html), you can download the release bundle or fetch the files separately. In **Sources → Download method**, select:
+
+- **Individual:** Use the book's upstream URLs (default), or choose an LFS mirror to get the pinned files from its `13.1/` directory. With upstream selected, an optional **GNU mirror override** replaces only the GNU URLs in the book's list. For example, use `https://ftp.gnu.org/gnu/` as the GNU base.
+- **Bundle:** Download `lfs-packages-13.1.tar` from an LFS files mirror. OSUOSL is the default for bundle mode; dogado, GNULUG, and a custom HTTPS mirror are also available. For a custom mirror, enter the **directory containing the tar file** (normally the mirror's `lfs-packages/` directory), not the tar URL itself.
+
+The installer verifies the bundle using its pinned published MD5 and verifies each required archive and patch against the book's pinned systemd manifest. It extracts only listed systemd source files; the shared release tar may also contain SysV-only files. Bundle mode retains the verified ~628 MiB tar alongside the individual archives, so allow space for both. A selected mirror is not silently replaced if it fails. Existing configs without a `sources` section still use the upstream individual downloads.
+
+Example saved-config section:
+
+```json
+"sources": {"mode": "bundle", "mirror": "osuosl"}
+```
+
 ## Alternative: prepare sources without partitioning
 
-In the test VM, set **Source cache** to an existing directory on trusted storage outside the target disk. Use a filesystem with hard-link support, such as ext4. Save the config, then run:
+In the test VM, set **Sources → Prefetch cache directory** to an existing directory on trusted storage outside the target disk. Use a filesystem with hard-link support, such as ext4. Save the config, then run:
 
 ```sh
 ./lfs-install prefetch --config lfs-config.json
 ```
 
-This fetches the pinned LFS 13.1-systemd source list over HTTPS into `lfs-13.1-systemd/` inside the cache. The embedded lists come from the book's versioned [`wget-list-systemd`](https://www.linuxfromscratch.org/lfs/view/13.1-systemd/wget-list-systemd) and [`md5sums`](https://www.linuxfromscratch.org/lfs/view/13.1-systemd/md5sums). MD5 is used for the book's file-integrity check, not as authentication. A repeat fetch verifies cached files and skips good ones; invalid files are reported and never silently replaced.
+This fetches the pinned LFS 13.1-systemd sources over HTTPS into `lfs-13.1-systemd/` inside the cache using the saved method and mirror. The embedded lists come from the book's versioned [`wget-list-systemd`](https://www.linuxfromscratch.org/lfs/view/13.1-systemd/wget-list-systemd) and [`md5sums`](https://www.linuxfromscratch.org/lfs/view/13.1-systemd/md5sums). MD5 is used for the book's file-integrity check, not as authentication. A repeat fetch verifies cached files and skips good ones; invalid files are reported and never silently replaced.
 
 Once you've **manually mounted** a disposable ext4 target root at `/mnt/lfs`, create `/mnt/lfs/sources`. If configured as separate, mount the dedicated ext4 partition there first. Then copy the verified archives into the target workspace:
 

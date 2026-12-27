@@ -89,8 +89,29 @@ func (m menu) rows() []row {
 		return []row{{"Parallel jobs", jobs, "Parallel jobs"}, {"Test policy", c.Tests, "Toggle tests"}}
 	case "System settings":
 		return []row{{"Hostname", c.Hostname, "Hostname"}, {"Timezone", c.Timezone, "Timezone"}, {"Locale", c.Locale, "Locale"}, {"Console keymap", c.Keymap, "Console keymap"}, {"Wired DHCP", strconv.FormatBool(c.WiredDHCP), "Toggle DHCP"}}
-	case "Source cache":
-		return []row{{"Cache directory", c.CacheDir, "Cache directory"}}
+	case "Sources":
+		rows := []row{
+			{"Download method (Enter to toggle)", c.Sources.mode(), "Toggle source method"},
+			{"Package mirror", c.Sources.mirrorLabel(), "Package mirrors"},
+			{"Prefetch cache directory", c.CacheDir, "Cache directory"},
+		}
+		if c.Sources.mirror() == "upstream" && c.Sources.mode() == "individual" {
+			rows = append(rows, row{"GNU mirror override", c.Sources.GNUMirror, "GNU mirror override"})
+		}
+		return rows
+	case "Package mirrors":
+		rows := make([]row, 0, len(packageMirrors)+2)
+		if c.Sources.mode() != "bundle" {
+			rows = append(rows, row{"Book upstream URLs", "", "mirror:upstream"})
+		}
+		for _, mirror := range packageMirrors {
+			rows = append(rows, row{mirror.Label, mirror.Base, "mirror:" + mirror.ID})
+		}
+		custom := ""
+		if strings.HasPrefix(c.Sources.Mirror, "https://") {
+			custom = c.Sources.Mirror
+		}
+		return append(rows, row{"Custom HTTPS mirror", custom, "Custom HTTPS mirror"})
 	case "Host checks", "Bootloader", "Review", "Install", "Help":
 		return nil
 	default:
@@ -98,7 +119,7 @@ func (m menu) rows() []row {
 		if n := len(m.host.blockers()); n > 0 {
 			checks = fmt.Sprintf("%d issue(s)", n)
 		}
-		return []row{{"Storage", storage, "Storage"}, {"Build options", jobs + " jobs · " + c.Tests + " tests", "Build options"}, {"System settings", c.Hostname + " · " + c.Timezone + " · " + c.Locale, "System settings"}, {"Bootloader", "GRUB · UEFI fallback path", "Bootloader"}, {"Source cache", c.CacheDir, "Source cache"}, {"Host checks", checks, "Host checks"}, {"Review plan", "No disk writes in this preview", "Review"}, {"Save config", "JSON · no credentials", "Save config"}, {"Install instructions", "Apply the saved layout on a blank spare disk", "Install"}}
+		return []row{{"Storage", storage, "Storage"}, {"Build options", jobs + " jobs · " + c.Tests + " tests", "Build options"}, {"System settings", c.Hostname + " · " + c.Timezone + " · " + c.Locale, "System settings"}, {"Bootloader", "GRUB · UEFI fallback path", "Bootloader"}, {"Sources", c.Sources.mode() + " · " + c.Sources.mirrorLabel(), "Sources"}, {"Host checks", checks, "Host checks"}, {"Review plan", "No disk writes in this preview", "Review"}, {"Save config", "JSON · no credentials", "Save config"}, {"Install instructions", "Apply the saved layout on a blank spare disk", "Install"}}
 	}
 }
 
@@ -177,6 +198,8 @@ func (m menu) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor = m.partitionIndex
 			case "Partitions", "Disks":
 				m.open("Storage")
+			case "Package mirrors":
+				m.open("Sources")
 			case "":
 				return m, tea.Quit
 			default:
@@ -199,7 +222,7 @@ func (m *menu) open(page string) { m.page, m.cursor, m.status = page, 0, "" }
 
 func (m *menu) activate(r row) {
 	switch r.action {
-	case "Storage", "Partitions", "Disks", "Build options", "System settings", "Source cache", "Bootloader", "Host checks", "Review", "Install":
+	case "Storage", "Partitions", "Disks", "Build options", "System settings", "Sources", "Package mirrors", "Bootloader", "Host checks", "Review", "Install":
 		m.open(r.action)
 	case "Edit partition":
 		m.partitionIndex = m.cursor
@@ -238,6 +261,15 @@ func (m *menu) activate(r row) {
 		m.config.Partitions = append(m.config.Partitions[:i], m.config.Partitions[i+1:]...)
 		m.open("Partitions")
 		m.cursor = i
+	case "Toggle source method":
+		if m.config.Sources.mode() == "individual" {
+			if m.config.Sources.mirror() == "upstream" {
+				m.config.Sources.Mirror = ""
+			}
+			m.config.Sources.Mode = "bundle"
+		} else {
+			m.config.Sources.Mode = "individual"
+		}
 	case "Toggle tests":
 		if m.config.Tests == "book" {
 			m.config.Tests = "extended"
@@ -255,8 +287,19 @@ func (m *menu) activate(r row) {
 		m.config.Disk = d.ID
 		m.open("Storage")
 	default:
+		if id, ok := strings.CutPrefix(r.action, "mirror:"); ok {
+			m.config.Sources.Mirror = id
+			m.open("Sources")
+			return
+		}
 		m.editing, m.status = r.action, ""
 		value := r.value
+		if r.action == "Custom HTTPS mirror" {
+			m.status = "Enter the HTTPS directory containing lfs-packages-13.1.tar."
+		}
+		if r.action == "GNU mirror override" {
+			m.status = "Enter the GNU mirror root (e.g. https://ftp.gnu.org/gnu/) or leave blank."
+		}
 		if r.action == "Parallel jobs" && m.config.Jobs == 0 {
 			value = "auto"
 		}
@@ -326,6 +369,19 @@ func (m *menu) applyEdit(value string) error {
 			return fmt.Errorf("enter a keymap name such as us")
 		}
 		c.Keymap = value
+	case "Custom HTTPS mirror":
+		if _, err := httpsBase(value); err != nil {
+			return err
+		}
+		c.Sources.Mirror = value
+		m.open("Sources")
+	case "GNU mirror override":
+		if value != "" {
+			if _, err := httpsBase(value); err != nil {
+				return err
+			}
+		}
+		c.Sources.GNUMirror = value
 	case "Cache directory":
 		if value != "" {
 			if err := checkCache(value); err != nil {
@@ -437,6 +493,10 @@ func planReport(p Plan) string {
 	c := p.Config
 	fmt.Fprintf(&b, "Release: LFS %s\nFirmware: %s\nBoot: %s\n", clean(c.Release), p.Firmware, p.Bootloader)
 	fmt.Fprintf(&b, "Build: %d jobs · %s tests\nSystem: %s · %s · %s · keymap %s · wired DHCP %t\nPre-install cache: %s\n", p.Jobs, clean(c.Tests), clean(c.Hostname), clean(c.Timezone), clean(c.Locale), clean(c.Keymap), c.WiredDHCP, clean(c.CacheDir))
+	fmt.Fprintf(&b, "Source retrieval: %s · %s\n", clean(c.Sources.mode()), clean(c.Sources.mirrorLabel()))
+	if c.Sources.mode() == "individual" && c.Sources.mirror() == "upstream" && c.Sources.GNUMirror != "" {
+		fmt.Fprintf(&b, "GNU mirror: %s\n", clean(c.Sources.GNUMirror))
+	}
 	if hasMountAt(c.Partitions, p.BuildDir) {
 		fmt.Fprintf(&b, "Target workspace: %s on a separate ext4 partition\n", p.BuildDir)
 	} else {

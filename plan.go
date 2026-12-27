@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const release = "13.1-systemd"
+const release = packageVersion + "-systemd"
 const mib int64 = 1024 * 1024
 const gib int64 = 1024 * mib
 
@@ -28,6 +28,7 @@ type Config struct {
 	Keymap     string          `json:"keymap"`
 	WiredDHCP  bool            `json:"wired_dhcp"`
 	CacheDir   string          `json:"cache_dir"`
+	Sources    SourceOptions   `json:"sources"`
 }
 
 func defaults() Config {
@@ -135,6 +136,9 @@ func makePlan(c Config, h Host) Plan {
 	}
 	if !validToken(c.Locale, "_.@-") || !validToken(c.Keymap, "_+-") {
 		problem("Locale and keymap must be nonempty names without spaces or slashes.")
+	}
+	if _, err := c.Sources.route(); err != nil {
+		problem("Sources: " + err.Error())
 	}
 	if c.CacheDir == "" {
 		p.Warnings = append(p.Warnings, "No source cache selected. A persistent cache is recommended.")

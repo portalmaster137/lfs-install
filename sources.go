@@ -78,7 +78,10 @@ func parseSources(urlList, sumList string) ([]source, error) {
 	return sources, nil
 }
 
-func prefetchSources(ctx context.Context, cache string, log io.Writer) error {
+func prefetchSources(ctx context.Context, cache string, options SourceOptions, log io.Writer) error {
+	if _, err := options.route(); err != nil {
+		return err
+	}
 	if err := checkCache(cache); err != nil {
 		return fmt.Errorf("source cache: %w", err)
 	}
@@ -93,10 +96,14 @@ func prefetchSources(ctx context.Context, cache string, log io.Writer) error {
 	if !info.IsDir() {
 		return fmt.Errorf("release cache is not a directory: %q", dir)
 	}
-	return downloadSources(ctx, dir, log)
+	return downloadSources(ctx, dir, options, log)
 }
 
-func downloadSources(ctx context.Context, dir string, log io.Writer) error {
+func downloadSources(ctx context.Context, dir string, options SourceOptions, log io.Writer) error {
+	route, err := options.route()
+	if err != nil {
+		return err
+	}
 	entries, err := parseSources(lfsURLs, lfsChecksums)
 	if err != nil {
 		return err
@@ -110,12 +117,16 @@ func downloadSources(ctx context.Context, dir string, log io.Writer) error {
 			return nil
 		},
 	}
+	fmt.Fprintf(log, "Source mirror: %s (%s)\n", options.mirrorLabel(), options.mode())
+	if route.bundle {
+		return fetchSourceBundle(ctx, client, dir, route, entries, log)
+	}
 	for i, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		fmt.Fprintf(log, "[%d/%d] %s … ", i+1, len(entries), entry.Name)
-		state, err := cacheSource(ctx, client, dir, entry)
+		state, err := cacheSource(ctx, client, dir, route.individual(entry), maxArchiveBytes, nil)
 		if err != nil {
 			fmt.Fprintln(log, "failed")
 			return fmt.Errorf("%s: %w", entry.Name, err)
@@ -126,10 +137,10 @@ func downloadSources(ctx context.Context, dir string, log io.Writer) error {
 	return nil
 }
 
-func cacheSource(ctx context.Context, client *http.Client, dir string, entry source) (string, error) {
+func cacheSource(ctx context.Context, client *http.Client, dir string, entry source, limit int64, progress io.Writer) (string, error) {
 	dst := filepath.Join(dir, entry.Name)
 	if info, err := os.Lstat(dst); err == nil {
-		if !info.Mode().IsRegular() || info.Size() > maxArchiveBytes {
+		if !info.Mode().IsRegular() || info.Size() > limit {
 			return "", fmt.Errorf("invalid existing cache file; inspect %q", dst)
 		}
 		f, err := os.Open(dst)
@@ -137,7 +148,7 @@ func cacheSource(ctx context.Context, client *http.Client, dir string, entry sou
 			return "", err
 		}
 		defer f.Close()
-		if err := verifyArchive(io.Discard, f, entry.MD5); err != nil {
+		if err := verifyArchiveLimit(io.Discard, f, entry.MD5, limit); err != nil {
 			return "", fmt.Errorf("existing cache entry %q: %w; remove it before retrying", dst, err)
 		}
 		return "verified (cached)", nil
@@ -157,24 +168,32 @@ func cacheSource(ctx context.Context, client *http.Client, dir string, entry sou
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download returned %s", resp.Status)
 	}
-	if resp.ContentLength > maxArchiveBytes {
+	if resp.ContentLength > limit {
 		return "", fmt.Errorf("archive exceeds size limit")
 	}
 
-	if err := publishArchive(dst, resp.Body, entry.MD5); err != nil {
+	var body io.Reader = resp.Body
+	if progress != nil {
+		body = io.TeeReader(body, progress)
+	}
+	if err := publishArchiveLimit(dst, body, entry.MD5, limit); err != nil {
 		return "", err
 	}
 	return "downloaded and verified", nil
 }
 
 func publishArchive(dst string, reader io.Reader, checksum string) error {
+	return publishArchiveLimit(dst, reader, checksum, maxArchiveBytes)
+}
+
+func publishArchiveLimit(dst string, reader io.Reader, checksum string, limit int64) error {
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".partial-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	if err := verifyArchive(tmp, reader, checksum); err != nil {
+	if err := verifyArchiveLimit(tmp, reader, checksum, limit); err != nil {
 		return err
 	}
 	if err := tmp.Chmod(0644); err != nil {
@@ -194,12 +213,16 @@ func publishArchive(dst string, reader io.Reader, checksum string) error {
 }
 
 func verifyArchive(dst io.Writer, src io.Reader, want string) error {
+	return verifyArchiveLimit(dst, src, want, maxArchiveBytes)
+}
+
+func verifyArchiveLimit(dst io.Writer, src io.Reader, want string, limit int64) error {
 	h := md5.New()
-	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, maxArchiveBytes+1))
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, limit+1))
 	if err != nil {
 		return err
 	}
-	if n > maxArchiveBytes {
+	if n > limit {
 		return fmt.Errorf("archive exceeds size limit")
 	}
 	if hex.EncodeToString(h.Sum(nil)) != want {

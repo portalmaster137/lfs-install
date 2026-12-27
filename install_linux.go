@@ -339,7 +339,7 @@ func applyInstall(ctx context.Context, p Plan, id diskIdentity, script string, l
 	defer file.Close()
 	record := io.MultiWriter(log, file)
 	fmt.Fprintln(record, "[3/4] Downloading and verifying sources directly on the target")
-	if err := downloadSources(ctx, workspace, record); err != nil {
+	if err := downloadSources(ctx, workspace, p.Config.Sources, record); err != nil {
 		return err
 	}
 	fmt.Fprintln(record, "[4/4] Starting the temporary toolchain: Binutils pass 1")

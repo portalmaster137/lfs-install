@@ -16,7 +16,10 @@ func stageSources(ctx context.Context, c Config, target string, log io.Writer) e
 	if err := checkCache(c.CacheDir); err != nil {
 		return fmt.Errorf("source cache: %w", err)
 	}
-	workspace, err := sourcesWorkspace(target, c.SourcesMiB > 0)
+	if problems := validatePartitions(c.Partitions); len(problems) != 0 {
+		return fmt.Errorf("invalid storage layout: %s", strings.Join(problems, " "))
+	}
+	workspace, err := sourcesWorkspace(target, hasMountAt(c.Partitions, workspaceMount))
 	if err != nil {
 		return err
 	}
@@ -86,7 +89,7 @@ func sourcesWorkspace(target string, separate bool) (string, error) {
 	if root == "/" {
 		return "", fmt.Errorf("target cannot be the running system root")
 	}
-	workspace := filepath.Join(root, "sources")
+	workspace := filepath.Join(root, strings.TrimPrefix(workspaceMount, "/"))
 	info, err := os.Lstat(workspace)
 	if err != nil {
 		return "", fmt.Errorf("prepare the target /sources directory first: %w", err)

@@ -17,23 +17,21 @@ const gib int64 = 1024 * mib
 
 // Config contains no credentials. A future execution step must prompt for them.
 type Config struct {
-	Release    string `json:"release"`
-	Disk       string `json:"disk"` // /dev/disk/by-id link, not an enumeration-dependent node
-	ESPMiB     int64  `json:"esp_mib"`
-	SwapMiB    int64  `json:"swap_mib"`
-	SourcesMiB int64  `json:"sources_mib"` // zero keeps /sources on the root filesystem
-	Jobs       int    `json:"jobs"`        // zero means auto
-	Tests      string `json:"tests"`
-	Hostname   string `json:"hostname"`
-	Timezone   string `json:"timezone"`
-	Locale     string `json:"locale"`
-	Keymap     string `json:"keymap"`
-	WiredDHCP  bool   `json:"wired_dhcp"`
-	CacheDir   string `json:"cache_dir"`
+	Release    string          `json:"release"`
+	Disk       string          `json:"disk"` // /dev/disk/by-id link, not an enumeration-dependent node
+	Partitions []PartitionSpec `json:"partitions"`
+	Jobs       int             `json:"jobs"` // zero means auto
+	Tests      string          `json:"tests"`
+	Hostname   string          `json:"hostname"`
+	Timezone   string          `json:"timezone"`
+	Locale     string          `json:"locale"`
+	Keymap     string          `json:"keymap"`
+	WiredDHCP  bool            `json:"wired_dhcp"`
+	CacheDir   string          `json:"cache_dir"`
 }
 
 func defaults() Config {
-	return Config{Release: release, ESPMiB: 512, Tests: "book", Hostname: "lfs", Timezone: "UTC", Locale: "en_US.UTF-8", Keymap: "us"}
+	return Config{Release: release, Partitions: defaultPartitions(), Tests: "book", Hostname: "lfs", Timezone: "UTC", Locale: "en_US.UTF-8", Keymap: "us"}
 }
 
 func loadConfig(path string) (Config, error) {
@@ -51,15 +49,38 @@ func loadConfig(path string) (Config, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var c Config
-	if err := dec.Decode(&c); err != nil {
-		return c, err
+	type configFields Config
+	var fields struct {
+		configFields
+		LegacyEFI     *int64 `json:"esp_mib"`
+		LegacySwap    *int64 `json:"swap_mib"`
+		LegacySources *int64 `json:"sources_mib"`
 	}
+	if err := dec.Decode(&fields); err != nil {
+		return Config{}, err
+	}
+	c := Config(fields.configFields)
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return c, fmt.Errorf("expected exactly one JSON object")
 	}
 	if c.Release != release {
 		return c, fmt.Errorf("config must target release %s", release)
+	}
+	legacy := fields.LegacyEFI != nil || fields.LegacySwap != nil || fields.LegacySources != nil
+	if legacy && c.Partitions != nil {
+		return c, fmt.Errorf("use partitions or legacy storage fields, not both")
+	}
+	if c.Partitions == nil {
+		c.Partitions = defaultPartitions()
+		if fields.LegacyEFI != nil {
+			c.Partitions[0].SizeMiB = *fields.LegacyEFI
+		}
+		if fields.LegacySources != nil && *fields.LegacySources != 0 {
+			c.Partitions = append(c.Partitions, PartitionSpec{Type: "ext4", SizeMiB: *fields.LegacySources, Mount: workspaceMount})
+		}
+		if fields.LegacySwap != nil && *fields.LegacySwap != 0 {
+			c.Partitions = append(c.Partitions, PartitionSpec{Type: "swap", SizeMiB: *fields.LegacySwap})
+		}
 	}
 	return c, nil
 }
@@ -76,28 +97,23 @@ func saveConfig(path string, c Config) error {
 	return errors.Join(writeErr, f.Close())
 }
 
-type Partition struct {
-	Number int    `json:"number"`
-	Role   string `json:"role"`
-	FS     string `json:"filesystem"`
-	MiB    int64  `json:"approx_mib"`
-	Mount  string `json:"mount,omitempty"`
-}
-
 type Plan struct {
-	Config     Config      `json:"config"`
-	Disk       *Disk       `json:"target,omitempty"`
-	Layout     []Partition `json:"layout,omitempty"`
-	Jobs       int         `json:"effective_jobs"`
-	Firmware   string      `json:"firmware"`
-	Bootloader string      `json:"bootloader"`
-	BuildDir   string      `json:"build_dir"`
-	Problems   []string    `json:"problems"`
-	Warnings   []string    `json:"warnings"`
+	Config         Config      `json:"config"`
+	Disk           *Disk       `json:"target,omitempty"`
+	Layout         []Partition `json:"layout,omitempty"`
+	MountOrder     []int       `json:"mount_order,omitempty"`
+	UnallocatedMiB int64       `json:"approx_unallocated_mib,omitempty"`
+	EFIMount       string      `json:"efi_mount,omitempty"`
+	Jobs           int         `json:"effective_jobs"`
+	Firmware       string      `json:"firmware"`
+	Bootloader     string      `json:"bootloader"`
+	BuildDir       string      `json:"build_dir"`
+	Problems       []string    `json:"problems"`
+	Warnings       []string    `json:"warnings"`
 }
 
 func makePlan(c Config, h Host) Plan {
-	p := Plan{Config: c, Jobs: c.Jobs, Firmware: h.Firmware, Bootloader: "GRUB x86_64-efi → EFI/BOOT/BOOTX64.EFI", BuildDir: "/sources", Problems: []string{}, Warnings: []string{}}
+	p := Plan{Config: c, Jobs: c.Jobs, Firmware: h.Firmware, Bootloader: "GRUB x86_64-efi → EFI/BOOT/BOOTX64.EFI", BuildDir: workspaceMount, Problems: []string{}, Warnings: []string{}}
 	problem := func(s string) { p.Problems = append(p.Problems, s) }
 	p.Problems = append(p.Problems, h.blockers()...)
 	if c.Release != release {
@@ -127,15 +143,10 @@ func makePlan(c Config, h Host) Plan {
 	} else {
 		p.Warnings = append(p.Warnings, "Cache backing device and free space have not been verified.")
 	}
-	if c.ESPMiB < 260 || c.ESPMiB > 4096 {
-		problem("EFI partition size must be 260–4096 MiB.")
-	}
-	if c.SwapMiB < 0 || c.SwapMiB > 1048576 {
-		problem("Swap size must be 0–1048576 MiB.")
-	}
-	sourcesOK := c.SourcesMiB == 0 || (c.SourcesMiB >= 16*1024 && c.SourcesMiB <= 1048576)
-	if !sourcesOK {
-		problem("Sources size must be 0 (on root) or 16384–1048576 MiB.")
+	storageProblems := validatePartitions(c.Partitions)
+	p.Problems = append(p.Problems, storageProblems...)
+	if len(storageProblems) == 0 {
+		p.EFIMount = mountForType(c.Partitions, "efi")
 	}
 	for _, d := range h.Disks {
 		if c.Disk != "" && d.ID == c.Disk {
@@ -148,22 +159,20 @@ func makePlan(c Config, h Host) Plan {
 		problem("Select a detected disk with a stable /dev/disk/by-id identity.")
 	} else if p.Disk.Blocked != "" {
 		problem("Selected disk is unavailable: " + p.Disk.Blocked)
-	} else if sourcesOK && c.ESPMiB >= 260 && c.ESPMiB <= 4096 && c.SwapMiB >= 0 && c.SwapMiB <= 1048576 {
-		// Preview only: allow room for alignment and GPT metadata. A future disk
-		// executor must compute and validate the exact sector layout.
-		root := p.Disk.Bytes/mib - c.ESPMiB - c.SwapMiB - c.SourcesMiB - 2
-		if root < 32*1024 {
-			problem("The proposed root partition needs at least 32 GiB.")
+	} else if len(storageProblems) == 0 {
+		layout, free, err := allocatePartitions(c.Partitions, p.Disk.Bytes)
+		if err != nil {
+			problem("Storage: " + err.Error() + ".")
 		} else {
-			p.Layout = []Partition{
-				{Number: 1, Role: "EFI system", FS: "FAT32", MiB: c.ESPMiB, Mount: "/boot/efi"},
-				{Number: 2, Role: "Root", FS: "ext4", MiB: root, Mount: "/"},
-			}
-			if c.SourcesMiB > 0 {
-				p.Layout = append(p.Layout, Partition{Number: len(p.Layout) + 1, Role: "Sources", FS: "ext4", MiB: c.SourcesMiB, Mount: p.BuildDir})
-			}
-			if c.SwapMiB > 0 {
-				p.Layout = append(p.Layout, Partition{Number: len(p.Layout) + 1, Role: "Swap", FS: "swap", MiB: c.SwapMiB})
+			p.Layout, p.UnallocatedMiB = layout, free
+			p.MountOrder = mountSequence(layout)
+			for _, part := range layout {
+				if part.Mount == "/" && part.MiB < 32*1024 {
+					p.Warnings = append(p.Warnings, "Root is under 32 GiB; verify there is enough space for the installation.")
+				}
+				if part.Mount == workspaceMount && part.MiB < 16*1024 {
+					p.Warnings = append(p.Warnings, "/sources is under 16 GiB; large package builds may run out of space.")
+				}
 			}
 		}
 	}

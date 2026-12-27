@@ -23,6 +23,7 @@ type menu struct {
 	status                string
 	editing               string
 	input                 []rune
+	partitionIndex        int
 }
 
 type row struct{ label, value, action string }
@@ -43,17 +44,34 @@ func (m menu) rows() []row {
 	}
 	switch m.page {
 	case "Storage":
-		sources := "On root (0)"
-		if c.SourcesMiB != 0 {
-			sources = fmt.Sprintf("%d MiB · ext4", c.SourcesMiB)
-		}
 		return []row{
 			{"Target disk", storage, "Disks"},
-			{"EFI size (MiB)", strconv.FormatInt(c.ESPMiB, 10), "EFI size (MiB)"},
-			{"Sources partition (MiB)", sources, "Sources partition (MiB)"},
-			{"Swap size (MiB, 0 disables)", strconv.FormatInt(c.SwapMiB, 10), "Swap size (MiB, 0 disables)"},
+			{"Edit partitions", fmt.Sprintf("%d GPT entries", len(c.Partitions)), "Partitions"},
 			{"Review proposed layout", "", "Review"},
 		}
+	case "Partitions":
+		rows := make([]row, 0, len(c.Partitions)+1)
+		for i, p := range c.Partitions {
+			mount := p.Mount
+			if mount == "" && p.hasMount() {
+				mount = "(mount point needed)"
+			}
+			rows = append(rows, row{fmt.Sprintf("#%d  %s", i+1, clean(p.Type)), p.sizeText() + "  " + mount, "Edit partition"})
+		}
+		return append(rows, row{"Add partition", "", "Add partition"})
+	case "Edit partition":
+		p := c.Partitions[m.partitionIndex]
+		rows := []row{{"Type (Enter to cycle)", p.Type, "Cycle partition type"}, {"Size (MiB or remaining)", p.sizeText(), "Partition size"}}
+		if p.hasMount() {
+			rows = append(rows, row{"Mount point (relative to LFS root)", p.Mount, "Partition mount"})
+		}
+		if m.partitionIndex > 0 {
+			rows = append(rows, row{"Move earlier", "", "Move earlier"})
+		}
+		if m.partitionIndex+1 < len(c.Partitions) {
+			rows = append(rows, row{"Move later", "", "Move later"})
+		}
+		return append(rows, row{"Remove partition", "", "Remove partition"})
 	case "Disks":
 		rows := make([]row, 0, len(m.host.Disks))
 		for _, d := range m.host.Disks {
@@ -91,9 +109,13 @@ func (m menu) report() string {
 	case "Review":
 		return planReport(makePlan(m.config, m.host))
 	case "Bootloader":
-		return "Firmware: " + m.host.Firmware + "\nSecure Boot: " + m.host.SecureBoot + "\n\nGRUB fallback path: EFI/BOOT/BOOTX64.EFI\nNo NVRAM entries will be required. Secure Boot must be off."
+		esp := mountForType(m.config.Partitions, "efi")
+		if esp == "" {
+			esp = "not set"
+		}
+		return "Firmware: " + m.host.Firmware + "\nSecure Boot: " + m.host.SecureBoot + "\n\nEFI mount inside LFS: " + clean(esp) + "\nGRUB fallback path (on EFI partition): EFI/BOOT/BOOTX64.EFI\nNo NVRAM entries will be required. Secure Boot must be off."
 	case "Help":
-		return "Enter opens a section or edits its setting.\nUse ↑/↓ or j/k to navigate; Esc goes back.\nEnter accepts edits; Esc cancels them.\n\nThis preview cannot erase, format, download or build.\nSaved configs never include credentials."
+		return "Enter opens a section or edits its setting.\nUse ↑/↓ or j/k to navigate; Esc goes back.\nEnter accepts edits; Esc cancels them.\n\nIn Storage → Edit partitions, add entries and choose a type,\nsize, and mount such as /boot, /sources, or /home.\nUse 'remaining' for at most one partition.\n\nThis preview cannot erase, format, download or build.\nSaved configs never include credentials."
 	}
 	return ""
 }
@@ -147,12 +169,16 @@ func (m menu) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "f1", "?":
 			m.open("Help")
 		case "esc":
-			if m.page == "Disks" {
+			switch m.page {
+			case "Edit partition":
+				m.open("Partitions")
+				m.cursor = m.partitionIndex
+			case "Partitions", "Disks":
 				m.open("Storage")
-			} else if m.page != "" {
-				m.open("")
-			} else {
+			case "":
 				return m, tea.Quit
+			default:
+				m.open("")
 			}
 		case "up", "k":
 			m.cursor = max(0, m.cursor-1)
@@ -171,8 +197,45 @@ func (m *menu) open(page string) { m.page, m.cursor, m.status = page, 0, "" }
 
 func (m *menu) activate(r row) {
 	switch r.action {
-	case "Storage", "Disks", "Build options", "System settings", "Source cache", "Bootloader", "Host checks", "Review":
+	case "Storage", "Partitions", "Disks", "Build options", "System settings", "Source cache", "Bootloader", "Host checks", "Review":
 		m.open(r.action)
+	case "Edit partition":
+		m.partitionIndex = m.cursor
+		m.open("Edit partition")
+	case "Add partition":
+		if len(m.config.Partitions) >= maxPartitions {
+			m.status = "The GPT entry limit is 128."
+			return
+		}
+		m.config.Partitions = append(m.config.Partitions, PartitionSpec{Type: "ext4", SizeMiB: 1024})
+		m.partitionIndex = len(m.config.Partitions) - 1
+		m.open("Edit partition")
+	case "Cycle partition type":
+		p := &m.config.Partitions[m.partitionIndex]
+		next := partitionTypes[0]
+		for i, kind := range partitionTypes {
+			if kind == p.Type {
+				next = partitionTypes[(i+1)%len(partitionTypes)]
+				break
+			}
+		}
+		p.Type = next
+		if !p.hasMount() {
+			p.Mount = ""
+		}
+		m.status = ""
+	case "Move earlier", "Move later":
+		i, j := m.partitionIndex, m.partitionIndex+1
+		if r.action == "Move earlier" {
+			j = i - 1
+		}
+		m.config.Partitions[i], m.config.Partitions[j] = m.config.Partitions[j], m.config.Partitions[i]
+		m.partitionIndex, m.cursor = j, 0
+	case "Remove partition":
+		i := m.partitionIndex
+		m.config.Partitions = append(m.config.Partitions[:i], m.config.Partitions[i+1:]...)
+		m.open("Partitions")
+		m.cursor = i
 	case "Toggle tests":
 		if m.config.Tests == "book" {
 			m.config.Tests = "extended"
@@ -195,9 +258,12 @@ func (m *menu) activate(r row) {
 		if r.action == "Parallel jobs" && m.config.Jobs == 0 {
 			value = "auto"
 		}
-		if r.action == "Sources partition (MiB)" {
-			value = strconv.FormatInt(m.config.SourcesMiB, 10)
-			m.status = "0 keeps /sources on root; 32768 MiB is a starting point for a separate partition."
+		if r.action == "Partition size" {
+			value = strings.TrimSuffix(value, " MiB")
+			m.status = "Enter MiB or 'remaining'; at most one entry can use the remainder."
+		}
+		if r.action == "Partition mount" {
+			m.status = "Use / for the LFS root or a path such as /boot, /sources, or /home."
 		}
 		if r.action == "Save config" {
 			value = "lfs-config.json"
@@ -224,25 +290,20 @@ func (m *menu) applyEdit(value string) error {
 			return err
 		}
 		c.Jobs = n
-	case "Sources partition (MiB)":
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || (n != 0 && (n < 16*1024 || n > 1048576)) {
-			return fmt.Errorf("enter 0 (on root) or 16384–1048576 MiB")
+	case "Partition size":
+		n, err := parsePartitionSize(value)
+		if err != nil {
+			return err
 		}
-		c.SourcesMiB = n
-	case "EFI size (MiB)", "Swap size (MiB, 0 disables)":
-		n, err := strconv.ParseInt(value, 10, 64)
-		if m.editing == "EFI size (MiB)" {
-			if err != nil || n < 260 || n > 4096 {
-				return fmt.Errorf("enter 260–4096 MiB")
-			}
-			c.ESPMiB = n
-		} else {
-			if err != nil || n < 0 || n > 1048576 {
-				return fmt.Errorf("enter 0–1048576 MiB")
-			}
-			c.SwapMiB = n
+		c.Partitions[m.partitionIndex].SizeMiB = n
+	case "Partition mount":
+		if !validMount(value) {
+			return fmt.Errorf("enter a canonical LFS path such as /home")
 		}
+		if reservedMount(value) {
+			return fmt.Errorf("that mount point is reserved by LFS")
+		}
+		c.Partitions[m.partitionIndex].Mount = value
 	case "Hostname":
 		if !validHostname(value) {
 			return fmt.Errorf("enter a single DNS label such as lfs")
@@ -281,6 +342,8 @@ func (m menu) View() string {
 	page := m.page
 	if page == "" {
 		page = "Configuration"
+	} else if page == "Edit partition" {
+		page = fmt.Sprintf("Partition #%d", m.partitionIndex+1)
 	}
 	width := m.width
 	if width < 1 {
@@ -372,7 +435,7 @@ func planReport(p Plan) string {
 	c := p.Config
 	fmt.Fprintf(&b, "Release: LFS %s\nFirmware: %s\nBoot: %s\n", clean(c.Release), p.Firmware, p.Bootloader)
 	fmt.Fprintf(&b, "Build: %d jobs · %s tests\nSystem: %s · %s · %s · keymap %s · wired DHCP %t\nPre-install cache: %s\n", p.Jobs, clean(c.Tests), clean(c.Hostname), clean(c.Timezone), clean(c.Locale), clean(c.Keymap), c.WiredDHCP, clean(c.CacheDir))
-	if c.SourcesMiB > 0 {
+	if hasMountAt(c.Partitions, p.BuildDir) {
 		fmt.Fprintf(&b, "Target workspace: %s on a separate ext4 partition\n", p.BuildDir)
 	} else {
 		fmt.Fprintf(&b, "Target workspace: %s on root\n", p.BuildDir)
@@ -391,7 +454,16 @@ func planReport(p Plan) string {
 			fmt.Fprintln(&b, "Proposed GPT (would replace the entire disk):")
 		}
 		for _, part := range p.Layout {
-			fmt.Fprintf(&b, "  #%d  %-10s %-5s  ~%d MiB  %s\n", part.Number, part.Role, part.FS, part.MiB, part.Mount)
+			fmt.Fprintf(&b, "  #%d  %-11s %-5s  ~%d MiB  %s\n", part.Number, part.Type, part.FS, part.MiB, part.Mount)
+		}
+		if len(p.MountOrder) > 0 {
+			fmt.Fprintln(&b, "Mount order (inside LFS):")
+			for _, n := range p.MountOrder {
+				fmt.Fprintf(&b, "  #%d  %s\n", n, p.Layout[n-1].Mount)
+			}
+		}
+		if p.UnallocatedMiB > 0 {
+			fmt.Fprintf(&b, "Unallocated: ~%d MiB\n", p.UnallocatedMiB)
 		}
 	}
 	fmt.Fprintln(&b)

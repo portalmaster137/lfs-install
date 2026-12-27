@@ -79,10 +79,6 @@ func parseSources(urlList, sumList string) ([]source, error) {
 }
 
 func prefetchSources(ctx context.Context, cache string, log io.Writer) error {
-	entries, err := parseSources(lfsURLs, lfsChecksums)
-	if err != nil {
-		return err
-	}
 	if err := checkCache(cache); err != nil {
 		return fmt.Errorf("source cache: %w", err)
 	}
@@ -96,6 +92,14 @@ func prefetchSources(ctx context.Context, cache string, log io.Writer) error {
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("release cache is not a directory: %q", dir)
+	}
+	return downloadSources(ctx, dir, log)
+}
+
+func downloadSources(ctx context.Context, dir string, log io.Writer) error {
+	entries, err := parseSources(lfsURLs, lfsChecksums)
+	if err != nil {
+		return err
 	}
 	client := &http.Client{
 		Timeout: 20 * time.Minute,

@@ -91,14 +91,14 @@ func (m menu) rows() []row {
 		return []row{{"Hostname", c.Hostname, "Hostname"}, {"Timezone", c.Timezone, "Timezone"}, {"Locale", c.Locale, "Locale"}, {"Console keymap", c.Keymap, "Console keymap"}, {"Wired DHCP", strconv.FormatBool(c.WiredDHCP), "Toggle DHCP"}}
 	case "Source cache":
 		return []row{{"Cache directory", c.CacheDir, "Cache directory"}}
-	case "Host checks", "Bootloader", "Review", "Help":
+	case "Host checks", "Bootloader", "Review", "Install", "Help":
 		return nil
 	default:
 		checks := "Basic checks passed"
 		if n := len(m.host.blockers()); n > 0 {
 			checks = fmt.Sprintf("%d issue(s)", n)
 		}
-		return []row{{"Storage", storage, "Storage"}, {"Build options", jobs + " jobs · " + c.Tests + " tests", "Build options"}, {"System settings", c.Hostname + " · " + c.Timezone + " · " + c.Locale, "System settings"}, {"Bootloader", "GRUB · UEFI fallback path", "Bootloader"}, {"Source cache", c.CacheDir, "Source cache"}, {"Host checks", checks, "Host checks"}, {"Review plan", "No disk writes in this preview", "Review"}, {"Save config", "JSON · no credentials", "Save config"}}
+		return []row{{"Storage", storage, "Storage"}, {"Build options", jobs + " jobs · " + c.Tests + " tests", "Build options"}, {"System settings", c.Hostname + " · " + c.Timezone + " · " + c.Locale, "System settings"}, {"Bootloader", "GRUB · UEFI fallback path", "Bootloader"}, {"Source cache", c.CacheDir, "Source cache"}, {"Host checks", checks, "Host checks"}, {"Review plan", "No disk writes in this preview", "Review"}, {"Save config", "JSON · no credentials", "Save config"}, {"Install instructions", "Apply the saved layout on a blank spare disk", "Install"}}
 	}
 }
 
@@ -108,6 +108,8 @@ func (m menu) report() string {
 		return hostReport(m.host)
 	case "Review":
 		return planReport(makePlan(m.config, m.host))
+	case "Install":
+		return "Save the configuration, then exit the menu and run:\n\n  sudo ./lfs-install install --config lfs-config.json\n\nUse only a blank, disposable disk in an Arch live VM for now.\nThe command reviews the disk again and requires typed confirmation.\nIt partitions, mounts, downloads to /sources and builds Binutils pass 1.\nIt does not yet produce a bootable LFS system."
 	case "Bootloader":
 		esp := mountForType(m.config.Partitions, "efi")
 		if esp == "" {
@@ -197,7 +199,7 @@ func (m *menu) open(page string) { m.page, m.cursor, m.status = page, 0, "" }
 
 func (m *menu) activate(r row) {
 	switch r.action {
-	case "Storage", "Partitions", "Disks", "Build options", "System settings", "Source cache", "Bootloader", "Host checks", "Review":
+	case "Storage", "Partitions", "Disks", "Build options", "System settings", "Source cache", "Bootloader", "Host checks", "Review", "Install":
 		m.open(r.action)
 	case "Edit partition":
 		m.partitionIndex = m.cursor

@@ -2,13 +2,13 @@
 
 A Go terminal installer in development for **Linux From Scratch 13.1-systemd**. The target is base LFS only (no BLFS), built from an x86-64 Linux live environment, with Arch ISO as the primary host.
 
-## Current milestone: configuration, planning and source preparation
+## Current milestone: apply a custom layout and start the toolchain
 
 - Interactive menu for storage, parallel builds, test policy, system settings, boot and source cache.
 - Read-only disk discovery and a custom GPT layout editor. Add, remove, and reorder entries and configure each one's type, size, and LFS-relative mount point. The review shows the GPT order separately from the mount order.
 - Preliminary host checks, JSON config save/load and text or JSON plan output. Configs contain no credentials. Saving a config creates a new file and never overwrites an existing one.
 - Explicit `prefetch` and `stage-sources` commands verify and prepare the pinned base LFS archives and patches. Menu, `doctor`, and `plan` never download anything.
-- No partitioning, formatting, mounting, host package changes, builds or bootloader installation. The disk filters are conservative preview checks, **not** proof that a disk is safe to erase. The LFS book's full host checks are not yet implemented.
+- The explicit `install` command checks the host, applies a reviewed GPT layout to a blank disk, mounts the target, downloads directly into target `/sources`, and builds Binutils pass 1 as an unprivileged user. It does **not** produce a bootable LFS system yet.
 
 ## First check (on the test machine)
 
@@ -45,7 +45,21 @@ Example `partitions` array in a saved config (`size_mib: 0` means `remaining`):
 
 Omit a `/sources` entry to keep the workspace on root. Existing configs using `esp_mib`, `swap_mib`, and `sources_mib` load into the editor and are saved in the new format.
 
-## Source preparation (explicit, write-capable commands)
+## Apply a layout and start building (VM only for the first check)
+
+Use an Arch live ISO booted in 64-bit UEFI with Secure Boot off, Internet access, and a **disposable blank disk**. Give the target a by-id link and allocate at least 16 GiB to the filesystem containing `/sources`. `install` currently requires a directly attached Arch ISO boot device detectable at `/run/archiso/bootmnt`; unsupported live-media arrangements fail closed. The live environment needs the LFS build prerequisites and the partition/filesystem tools; the installer does not install host packages. Keep `/mnt/lfs` unused before starting.
+
+Save the layout from the menu, exit, and run this from the live VM:
+
+```sh
+sudo ./lfs-install install --config lfs-config.json
+```
+
+The command shows the disk identity and exact layout again. For a negative check, cancel or enter an incorrect confirmation and verify that the disk is still blank. To apply the plan, type the displayed `ERASE <by-id-name>` phrase. The installer refuses existing partitions or disk signatures, verifies the new partition geometry, and mounts parent filesystems before their children at `/mnt/lfs` in a private mount namespace. Swap is formatted if requested but not activated. The optional host source cache is not used here.
+
+The installer downloads the pinned sources into `/mnt/lfs/sources`, builds Binutils pass 1 from that workspace, and attempts to unmount in reverse order. Inspect `/.lfs-install/install.log` and `/.lfs-install/config.json` on the target root after remounting it. Binutils should be present under `/tools/bin`; no kernel, GRUB, `fstab`, or bootable base system is produced yet. A failed run may leave a partial target. Automatic resume is not implemented, and `install` will refuse to reformat a nonblank target.
+
+## Alternative: prepare sources without partitioning
 
 In the test VM, set **Source cache** to an existing directory on trusted storage outside the target disk. Use a filesystem with hard-link support, such as ext4. Save the config, then run:
 
@@ -61,10 +75,10 @@ Once you've **manually mounted** a disposable ext4 target root at `/mnt/lfs`, cr
 ./lfs-install stage-sources --config lfs-config.json --target /mnt/lfs
 ```
 
-Staging rechecks archive contents and refuses a missing or mismatched separate mount. It doesn't unpack or build packages. The future build runner will unpack and build from `$LFS/sources`, visible as `/sources` in chroot. Automated installation will persist a dedicated mount by UUID in `fstab`, set the book's workspace permissions after mounting, and revalidate the mount before resuming a build.
+Staging rechecks archive contents and refuses a missing or mismatched separate mount. Unlike `install`, it doesn't unpack or build packages.
 
 ## Next milestones
 
-1. Port the book's full host checks and validate cache free space and backing-device ancestry.
-2. Implement and test the build recipe runner on a manually prepared disposable target: unprivileged toolchain, chroot, final packages, logs and progress.
-3. Add fail-closed disk and live-media ancestry checks, an explicit erase confirmation, and a partitioning executor tested only against disposable VM disks. Add supported resume checkpoints and a boot test with the ISO detached.
+1. Verify partitioning, nested mounts, direct downloads, and Binutils pass 1 end-to-end in a disposable VM.
+2. Add the remaining toolchain and base-system recipes, plus a resume workflow that revalidates device and filesystem identities without repartitioning.
+3. Write UUID-based `fstab`, install the kernel and GRUB, and test boot with the ISO detached.

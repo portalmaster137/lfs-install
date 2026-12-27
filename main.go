@@ -18,7 +18,7 @@ func run(args []string) int {
 	mode := "menu"
 	if len(args) > 0 {
 		switch args[0] {
-		case "doctor", "plan", "prefetch", "stage-sources":
+		case "doctor", "plan", "prefetch", "stage-sources", "install", "_install-private":
 			mode, args = args[0], args[1:]
 		case "help":
 			usage()
@@ -29,6 +29,7 @@ func run(args []string) int {
 	configPath := fs.String("config", "", "load a saved JSON config")
 	asJSON := fs.Bool("json", false, "emit the plan as JSON (plan only)")
 	target := fs.String("target", "", "manually mounted LFS root (stage-sources only)")
+	originalNamespace := fs.String("original-mntns", "", "internal mount namespace guard")
 	fs.Usage = usage
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -37,7 +38,8 @@ func run(args []string) int {
 		return 2
 	}
 	usesSources := mode == "prefetch" || mode == "stage-sources"
-	if fs.NArg() != 0 || (*asJSON && mode != "plan") || (*configPath != "" && mode == "doctor") || (usesSources && *configPath == "") || (*target != "") != (mode == "stage-sources") {
+	usesInstall := mode == "install" || mode == "_install-private"
+	if fs.NArg() != 0 || (*asJSON && mode != "plan") || (*configPath != "" && mode == "doctor") || ((usesSources || usesInstall) && *configPath == "") || (*target != "") != (mode == "stage-sources") || (*originalNamespace != "") != (mode == "_install-private") {
 		usage()
 		return 2
 	}
@@ -49,6 +51,21 @@ func run(args []string) int {
 			fmt.Fprintln(os.Stderr, "Load config:", err)
 			return 2
 		}
+	}
+	if mode == "install" {
+		if err := enterInstallNamespace(*configPath); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
+	if mode == "_install-private" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := install(ctx, c, *originalNamespace, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	}
 	if usesSources {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -106,5 +123,8 @@ func usage() {
   lfs-install stage-sources --config FILE --target DIR
                                           Copy verified sources into a prepared target
 
-No command partitions, mounts filesystems, or builds packages.`)
+  lfs-install install --config FILE        Apply layout to a blank spare disk,
+                                          download to /sources and build Binutils pass 1
+
+Only install partitions and formats a disk. It requires typed confirmation.`)
 }

@@ -77,7 +77,7 @@ func below(path, parent string) bool {
 func reservedMount(mount string) bool {
 	// The boot path has no initramfs: init, its libraries, and fstab must
 	// be on root. /usr/local and other nonessential subtrees may be split.
-	if mount == "/usr" || below(mount, "/etc") {
+	if mount == "/usr" || below(mount, "/etc") || below(mount, "/.lfs-install") {
 		return true
 	}
 	// Also protect virtual filesystems and merged-/usr/runtime symlinks.

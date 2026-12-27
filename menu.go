@@ -130,7 +130,7 @@ func (m menu) report() string {
 	case "Review":
 		return planReport(makePlan(m.config, m.host))
 	case "Install":
-		return "Save the configuration, then exit the menu and run:\n\n  sudo ./lfs-install install --config lfs-config.json\n\nUse only a blank, disposable disk in an Arch live VM for now.\nThe command reviews the disk again and requires typed confirmation.\nIt partitions, mounts, downloads to /sources and builds Binutils pass 1.\nIt does not yet produce a bootable LFS system."
+		return "Save the configuration, then exit the menu and run:\n\n  sudo ./lfs-install install --config lfs-config.json\n\nUse only a blank, disposable disk in an Arch live VM for now.\nThe command reviews the disk again and requires typed confirmation.\nIt partitions, mounts, downloads to /sources, and builds temporary tools.\nIt does not yet produce a bootable LFS system."
 	case "Bootloader":
 		esp := mountForType(m.config.Partitions, "efi")
 		if esp == "" {

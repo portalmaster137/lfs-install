@@ -8,7 +8,7 @@ A Go terminal installer in development for **Linux From Scratch 13.1-systemd**. 
 - Read-only disk discovery and a custom GPT layout editor. Add, remove, and reorder entries and configure each one's type, size, and LFS-relative mount point. The review shows the GPT order separately from the mount order.
 - Preliminary host checks, JSON config save/load and text or JSON plan output. Configs contain no credentials. Saving a config creates a new file and never overwrites an existing one.
 - **Sources** lets you choose individual downloads or the release bundle and select an LFS package mirror. `prefetch` and `install` use the same source settings; menu, `doctor`, and `plan` never download anything.
-- The explicit `install` command checks the host, applies a reviewed GPT layout to a blank disk, mounts the target, downloads directly into target `/sources`, and builds Binutils pass 1 as an unprivileged user. It does **not** produce a bootable LFS system yet.
+- `install` applies a reviewed GPT layout to a blank disk, mounts it, downloads into target `/sources`, and builds the implemented temporary tools as an unprivileged user. `continue-build` advances an existing installation without repartitioning or reformatting. Neither command produces a bootable system yet.
 
 ## First check (on the test machine)
 
@@ -57,7 +57,19 @@ sudo ./lfs-install install --config lfs-config.json
 
 The command shows the disk identity and exact layout again. For a negative check, cancel or enter an incorrect confirmation and verify that the disk is still blank. To apply the plan, type the displayed `ERASE <by-id-name>` phrase. The installer refuses existing partitions or disk signatures, verifies the new partition geometry, and mounts parent filesystems before their children at `/mnt/lfs` in a private mount namespace. Swap is formatted if requested but not activated. The optional host source cache is not used here.
 
-The installer downloads the pinned sources into `/mnt/lfs/sources`, builds Binutils pass 1 from that workspace, and attempts to unmount in reverse order. Inspect `/.lfs-install/install.log` and `/.lfs-install/config.json` on the target root after remounting it. Binutils should be present under `/tools/bin`; no kernel, GRUB, `fstab`, or bootable base system is produced yet. A failed run may leave a partial target. Automatic resume is not implemented, and `install` will refuse to reformat a nonblank target.
+The installer downloads the pinned sources into `/mnt/lfs/sources`, runs the temporary-tool recipes, and attempts to unmount in reverse order. It will not reformat a nonblank target. No final kernel, GRUB, `fstab`, or bootable base system is produced yet.
+
+## Continue after Binutils pass 1 or a completed checkpoint
+
+On the live VM, mount the existing target root at **`/mnt/lfs`** and mount every configured child filesystem at its saved path (for example, `/mnt/lfs/boot`, then `/mnt/lfs/boot/efi`, and `/mnt/lfs/sources` if separate). Leave swap inactive and do not bind-mount `/dev`, `/proc`, or `/sys` for this pre-chroot stage. If the installer previously unmounted everything, inspect its layout with `lsblk -f` and mount the filesystems normally; do not format them or rerun `install`.
+
+```sh
+sudo ./lfs-install continue-build
+```
+
+The command checks the saved disk layout and live mount devices before running recipes. It can adopt an older installation with a recorded successful Binutils pass 1 and the expected Binutils 2.47 tools, starting at GCC instead of rebuilding Binutils. Newly completed recipes are recorded in `/.lfs-install/build-checkpoint.json`. Resume is supported **between recipes**; an interrupted recipe may have partially written files, so the installer stops rather than automatically retrying it.
+
+Implemented recipes: Chapter 5 (Binutils pass 1, GCC pass 1, Linux API headers, Glibc, Libstdc++), then Chapter 6 through M4, Ncurses, and Bash. The overall and chapter bars count implemented recipes; the package bar tracks verify, unpack, configure, build, install, and check. These are completed steps, not a time estimate. Redirected output uses plain phase lines. Full compiler output is in `/.lfs-install/build.log` on the target; download and installation setup output is in `/.lfs-install/install.log`.
 
 ## Source method and mirrors
 
@@ -94,6 +106,6 @@ Staging rechecks archive contents and refuses a missing or mismatched separate m
 
 ## Next milestones
 
-1. Verify partitioning, nested mounts, direct downloads, and Binutils pass 1 end-to-end in a disposable VM.
-2. Add the remaining toolchain and base-system recipes, plus a resume workflow that revalidates device and filesystem identities without repartitioning.
+1. Verify adoption, mount validation, recipe progress, and the new builds through Bash in a disposable VM.
+2. Complete Chapter 6, add the chroot and final base-system recipes, and extend checkpoint validation to those phases.
 3. Write UUID-based `fstab`, install the kernel and GRUB, and test boot with the ISO detached.

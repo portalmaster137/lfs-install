@@ -194,7 +194,7 @@ func install(ctx context.Context, c Config, original string, screen io.Writer) e
 	if err := applyInstall(ctx, p, id, script, screen); err != nil {
 		return fmt.Errorf("install did not finish; the target may contain a partial installation. Do not retry on this disk without inspecting it: %w", err)
 	}
-	fmt.Fprintln(screen, "Binutils pass 1 completed. This milestone is not a bootable LFS install.")
+	fmt.Fprintln(screen, "Chapter 5 and the first three Chapter 6 recipes completed. This milestone is not a bootable LFS install.")
 	return nil
 }
 
@@ -342,11 +342,11 @@ func applyInstall(ctx context.Context, p Plan, id diskIdentity, script string, l
 	if err := downloadSources(ctx, workspace, p.Config.Sources, record); err != nil {
 		return err
 	}
-	fmt.Fprintln(record, "[4/4] Starting the temporary toolchain: Binutils pass 1")
-	if err := buildBinutils(ctx, root, workspace, p.Jobs, record); err != nil {
+	fmt.Fprintln(record, "[4/4] Building the implemented temporary-system recipes")
+	if err := runTemporaryBuild(ctx, root, workspace, state, p.Jobs, buildCheckpoint{Release: release}, log); err != nil {
 		return err
 	}
-	fmt.Fprintln(record, "Binutils pass 1 finished. Remaining recipes are not yet implemented.")
+	fmt.Fprintln(record, "Completed the implemented temporary-system recipes through Bash in Chapter 6.")
 	return file.Sync()
 }
 

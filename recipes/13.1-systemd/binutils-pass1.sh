@@ -1,15 +1,7 @@
-# LFS 13.1-systemd §5.2: Binutils, pass 1. Run as the build user, never root.
-set -eu
-set +h
-umask 022
-archive=$1
-work=$2
-jobs=$3
-mkdir "$work/src"
-tar --extract --file "$archive" --directory "$work/src" --strip-components=1 --no-same-owner --no-same-permissions
-mkdir "$work/src/build"
-cd "$work/src/build"
-
+# LFS 13.1-systemd §5.2: Binutils, pass 1.
+lfs_phase configure
+mkdir build
+cd build
 ../configure --prefix="$LFS/tools" \
              --with-sysroot="$LFS" \
              --target="$LFS_TGT" \
@@ -18,6 +10,9 @@ cd "$work/src/build"
              --disable-werror \
              --enable-new-dtags \
              --enable-default-hash-style=gnu
-
+lfs_phase build
 make -j"$jobs"
+lfs_phase install
 make install
+lfs_phase check
+"$LFS_TGT-ld" --version

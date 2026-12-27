@@ -18,7 +18,7 @@ func run(args []string) int {
 	mode := "menu"
 	if len(args) > 0 {
 		switch args[0] {
-		case "doctor", "plan", "prefetch", "stage-sources", "install", "_install-private":
+		case "doctor", "plan", "prefetch", "stage-sources", "install", "continue-build", "_install-private":
 			mode, args = args[0], args[1:]
 		case "help":
 			usage()
@@ -39,7 +39,7 @@ func run(args []string) int {
 	}
 	usesSources := mode == "prefetch" || mode == "stage-sources"
 	usesInstall := mode == "install" || mode == "_install-private"
-	if fs.NArg() != 0 || (*asJSON && mode != "plan") || (*configPath != "" && mode == "doctor") || ((usesSources || usesInstall) && *configPath == "") || (*target != "") != (mode == "stage-sources") || (*originalNamespace != "") != (mode == "_install-private") {
+	if fs.NArg() != 0 || (*asJSON && mode != "plan") || (*configPath != "" && (mode == "doctor" || mode == "continue-build")) || ((usesSources || usesInstall) && *configPath == "") || (*target != "") != (mode == "stage-sources") || (*originalNamespace != "") != (mode == "_install-private") {
 		usage()
 		return 2
 	}
@@ -57,6 +57,15 @@ func run(args []string) int {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
+	}
+	if mode == "continue-build" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := continueBuild(ctx, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	}
 	if mode == "_install-private" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -124,7 +133,8 @@ func usage() {
                                           Copy verified sources into a prepared target
 
   lfs-install install --config FILE        Apply layout to a blank spare disk,
-                                          download to /sources and build Binutils pass 1
+                                          download sources and build temporary tools
+  lfs-install continue-build               Continue a prepared target at /mnt/lfs
 
 Only install partitions and formats a disk. It requires typed confirmation.`)
 }

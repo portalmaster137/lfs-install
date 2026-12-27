@@ -43,7 +43,17 @@ func (m menu) rows() []row {
 	}
 	switch m.page {
 	case "Storage":
-		return []row{{"Target disk", storage, "Disks"}, {"EFI size (MiB)", strconv.FormatInt(c.ESPMiB, 10), "EFI size (MiB)"}, {"Swap size (MiB, 0 disables)", strconv.FormatInt(c.SwapMiB, 10), "Swap size (MiB, 0 disables)"}, {"Review proposed layout", "", "Review"}}
+		sources := "On root (0)"
+		if c.SourcesMiB != 0 {
+			sources = fmt.Sprintf("%d MiB · ext4", c.SourcesMiB)
+		}
+		return []row{
+			{"Target disk", storage, "Disks"},
+			{"EFI size (MiB)", strconv.FormatInt(c.ESPMiB, 10), "EFI size (MiB)"},
+			{"Sources partition (MiB)", sources, "Sources partition (MiB)"},
+			{"Swap size (MiB, 0 disables)", strconv.FormatInt(c.SwapMiB, 10), "Swap size (MiB, 0 disables)"},
+			{"Review proposed layout", "", "Review"},
+		}
 	case "Disks":
 		rows := make([]row, 0, len(m.host.Disks))
 		for _, d := range m.host.Disks {
@@ -185,6 +195,10 @@ func (m *menu) activate(r row) {
 		if r.action == "Parallel jobs" && m.config.Jobs == 0 {
 			value = "auto"
 		}
+		if r.action == "Sources partition (MiB)" {
+			value = strconv.FormatInt(m.config.SourcesMiB, 10)
+			m.status = "0 keeps /sources on root; 32768 MiB is a starting point for a separate partition."
+		}
 		if r.action == "Save config" {
 			value = "lfs-config.json"
 		}
@@ -210,6 +224,12 @@ func (m *menu) applyEdit(value string) error {
 			return err
 		}
 		c.Jobs = n
+	case "Sources partition (MiB)":
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || (n != 0 && (n < 16*1024 || n > 1048576)) {
+			return fmt.Errorf("enter 0 (on root) or 16384–1048576 MiB")
+		}
+		c.SourcesMiB = n
 	case "EFI size (MiB)", "Swap size (MiB, 0 disables)":
 		n, err := strconv.ParseInt(value, 10, 64)
 		if m.editing == "EFI size (MiB)" {
@@ -351,7 +371,12 @@ func planReport(p Plan) string {
 	var b strings.Builder
 	c := p.Config
 	fmt.Fprintf(&b, "Release: LFS %s\nFirmware: %s\nBoot: %s\n", clean(c.Release), p.Firmware, p.Bootloader)
-	fmt.Fprintf(&b, "Build: %d jobs · %s tests\nSystem: %s · %s · %s · keymap %s · wired DHCP %t\nCache: %s\n", p.Jobs, clean(c.Tests), clean(c.Hostname), clean(c.Timezone), clean(c.Locale), clean(c.Keymap), c.WiredDHCP, clean(c.CacheDir))
+	fmt.Fprintf(&b, "Build: %d jobs · %s tests\nSystem: %s · %s · %s · keymap %s · wired DHCP %t\nPre-install cache: %s\n", p.Jobs, clean(c.Tests), clean(c.Hostname), clean(c.Timezone), clean(c.Locale), clean(c.Keymap), c.WiredDHCP, clean(c.CacheDir))
+	if c.SourcesMiB > 0 {
+		fmt.Fprintf(&b, "Target workspace: %s on a separate ext4 partition\n", p.BuildDir)
+	} else {
+		fmt.Fprintf(&b, "Target workspace: %s on root\n", p.BuildDir)
+	}
 	if p.Disk != nil {
 		d := p.Disk
 		fmt.Fprintf(&b, "\nTarget: %s · %s · %s\nSerial: %s\nIdentity: %s\n", clean(d.Path), clean(d.Model), size(d.Bytes), clean(d.Serial), clean(d.ID))
@@ -366,7 +391,7 @@ func planReport(p Plan) string {
 			fmt.Fprintln(&b, "Proposed GPT (would replace the entire disk):")
 		}
 		for _, part := range p.Layout {
-			fmt.Fprintf(&b, "  #%d  %-10s %-5s  ~%d MiB\n", part.Number, part.Role, part.FS, part.MiB)
+			fmt.Fprintf(&b, "  #%d  %-10s %-5s  ~%d MiB  %s\n", part.Number, part.Role, part.FS, part.MiB, part.Mount)
 		}
 	}
 	fmt.Fprintln(&b)

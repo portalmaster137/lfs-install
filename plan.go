@@ -17,18 +17,19 @@ const gib int64 = 1024 * mib
 
 // Config contains no credentials. A future execution step must prompt for them.
 type Config struct {
-	Release   string `json:"release"`
-	Disk      string `json:"disk"` // /dev/disk/by-id link, not an enumeration-dependent node
-	ESPMiB    int64  `json:"esp_mib"`
-	SwapMiB   int64  `json:"swap_mib"`
-	Jobs      int    `json:"jobs"` // zero means auto
-	Tests     string `json:"tests"`
-	Hostname  string `json:"hostname"`
-	Timezone  string `json:"timezone"`
-	Locale    string `json:"locale"`
-	Keymap    string `json:"keymap"`
-	WiredDHCP bool   `json:"wired_dhcp"`
-	CacheDir  string `json:"cache_dir"`
+	Release    string `json:"release"`
+	Disk       string `json:"disk"` // /dev/disk/by-id link, not an enumeration-dependent node
+	ESPMiB     int64  `json:"esp_mib"`
+	SwapMiB    int64  `json:"swap_mib"`
+	SourcesMiB int64  `json:"sources_mib"` // zero keeps /sources on the root filesystem
+	Jobs       int    `json:"jobs"`        // zero means auto
+	Tests      string `json:"tests"`
+	Hostname   string `json:"hostname"`
+	Timezone   string `json:"timezone"`
+	Locale     string `json:"locale"`
+	Keymap     string `json:"keymap"`
+	WiredDHCP  bool   `json:"wired_dhcp"`
+	CacheDir   string `json:"cache_dir"`
 }
 
 func defaults() Config {
@@ -80,6 +81,7 @@ type Partition struct {
 	Role   string `json:"role"`
 	FS     string `json:"filesystem"`
 	MiB    int64  `json:"approx_mib"`
+	Mount  string `json:"mount,omitempty"`
 }
 
 type Plan struct {
@@ -89,12 +91,13 @@ type Plan struct {
 	Jobs       int         `json:"effective_jobs"`
 	Firmware   string      `json:"firmware"`
 	Bootloader string      `json:"bootloader"`
+	BuildDir   string      `json:"build_dir"`
 	Problems   []string    `json:"problems"`
 	Warnings   []string    `json:"warnings"`
 }
 
 func makePlan(c Config, h Host) Plan {
-	p := Plan{Config: c, Jobs: c.Jobs, Firmware: h.Firmware, Bootloader: "GRUB x86_64-efi → EFI/BOOT/BOOTX64.EFI", Problems: []string{}, Warnings: []string{}}
+	p := Plan{Config: c, Jobs: c.Jobs, Firmware: h.Firmware, Bootloader: "GRUB x86_64-efi → EFI/BOOT/BOOTX64.EFI", BuildDir: "/sources", Problems: []string{}, Warnings: []string{}}
 	problem := func(s string) { p.Problems = append(p.Problems, s) }
 	p.Problems = append(p.Problems, h.blockers()...)
 	if c.Release != release {
@@ -130,6 +133,10 @@ func makePlan(c Config, h Host) Plan {
 	if c.SwapMiB < 0 || c.SwapMiB > 1048576 {
 		problem("Swap size must be 0–1048576 MiB.")
 	}
+	sourcesOK := c.SourcesMiB == 0 || (c.SourcesMiB >= 16*1024 && c.SourcesMiB <= 1048576)
+	if !sourcesOK {
+		problem("Sources size must be 0 (on root) or 16384–1048576 MiB.")
+	}
 	for _, d := range h.Disks {
 		if c.Disk != "" && d.ID == c.Disk {
 			candidate := d
@@ -141,16 +148,22 @@ func makePlan(c Config, h Host) Plan {
 		problem("Select a detected disk with a stable /dev/disk/by-id identity.")
 	} else if p.Disk.Blocked != "" {
 		problem("Selected disk is unavailable: " + p.Disk.Blocked)
-	} else if c.ESPMiB >= 260 && c.ESPMiB <= 4096 && c.SwapMiB >= 0 && c.SwapMiB <= 1048576 {
+	} else if sourcesOK && c.ESPMiB >= 260 && c.ESPMiB <= 4096 && c.SwapMiB >= 0 && c.SwapMiB <= 1048576 {
 		// Preview only: allow room for alignment and GPT metadata. A future disk
 		// executor must compute and validate the exact sector layout.
-		root := p.Disk.Bytes/mib - c.ESPMiB - c.SwapMiB - 2
+		root := p.Disk.Bytes/mib - c.ESPMiB - c.SwapMiB - c.SourcesMiB - 2
 		if root < 32*1024 {
 			problem("The proposed root partition needs at least 32 GiB.")
 		} else {
-			p.Layout = []Partition{{1, "EFI system", "FAT32", c.ESPMiB}, {2, "Root", "ext4", root}}
+			p.Layout = []Partition{
+				{Number: 1, Role: "EFI system", FS: "FAT32", MiB: c.ESPMiB, Mount: "/boot/efi"},
+				{Number: 2, Role: "Root", FS: "ext4", MiB: root, Mount: "/"},
+			}
+			if c.SourcesMiB > 0 {
+				p.Layout = append(p.Layout, Partition{Number: len(p.Layout) + 1, Role: "Sources", FS: "ext4", MiB: c.SourcesMiB, Mount: p.BuildDir})
+			}
 			if c.SwapMiB > 0 {
-				p.Layout = append(p.Layout, Partition{3, "Swap", "swap", c.SwapMiB})
+				p.Layout = append(p.Layout, Partition{Number: len(p.Layout) + 1, Role: "Swap", FS: "swap", MiB: c.SwapMiB})
 			}
 		}
 	}

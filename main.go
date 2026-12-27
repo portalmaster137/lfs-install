@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -15,7 +18,7 @@ func run(args []string) int {
 	mode := "menu"
 	if len(args) > 0 {
 		switch args[0] {
-		case "doctor", "plan":
+		case "doctor", "plan", "prefetch", "stage-sources":
 			mode, args = args[0], args[1:]
 		case "help":
 			usage()
@@ -25,6 +28,7 @@ func run(args []string) int {
 	fs := flag.NewFlagSet("lfs-install "+mode, flag.ContinueOnError)
 	configPath := fs.String("config", "", "load a saved JSON config")
 	asJSON := fs.Bool("json", false, "emit the plan as JSON (plan only)")
+	target := fs.String("target", "", "manually mounted LFS root (stage-sources only)")
 	fs.Usage = usage
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -32,7 +36,8 @@ func run(args []string) int {
 		}
 		return 2
 	}
-	if fs.NArg() != 0 || (*asJSON && mode != "plan") || (*configPath != "" && mode == "doctor") {
+	usesSources := mode == "prefetch" || mode == "stage-sources"
+	if fs.NArg() != 0 || (*asJSON && mode != "plan") || (*configPath != "" && mode == "doctor") || (usesSources && *configPath == "") || (*target != "") != (mode == "stage-sources") {
 		usage()
 		return 2
 	}
@@ -44,6 +49,21 @@ func run(args []string) int {
 			fmt.Fprintln(os.Stderr, "Load config:", err)
 			return 2
 		}
+	}
+	if usesSources {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		var err error
+		if mode == "prefetch" {
+			err = prefetchSources(ctx, c.CacheDir, os.Stdout)
+		} else {
+			err = stageSources(ctx, c, *target, os.Stdout)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	}
 	h := inspectHost()
 	switch mode {
@@ -82,6 +102,9 @@ func usage() {
   lfs-install [--config FILE]              Open the configuration menu
   lfs-install doctor                       Read-only host and disk checks
   lfs-install plan [--config FILE] [--json]  Validate and preview a layout
+  lfs-install prefetch --config FILE       Download and verify the pinned archives
+  lfs-install stage-sources --config FILE --target DIR
+                                          Copy verified sources into a prepared target
 
-Planning preview only: does not partition, mount, download or build.`)
+No command partitions, mounts filesystems, or builds packages.`)
 }

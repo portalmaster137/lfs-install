@@ -31,6 +31,29 @@ func TestPlanLayout(t *testing.T) {
 	}
 }
 
+func TestSeparateSourcesPartition(t *testing.T) {
+	c := defaults()
+	c.Disk = "/dev/disk/by-id/test"
+	c.SourcesMiB = 32 * 1024
+	c.SwapMiB = 1024
+	h := Host{Firmware: "64-bit UEFI", SecureBoot: "off", Disks: []Disk{{ID: c.Disk, Bytes: 80 * gib}}}
+	p := makePlan(c, h)
+	if len(p.Layout) != 4 {
+		t.Fatalf("layout = %+v; problems = %v", p.Layout, p.Problems)
+	}
+	if p.Layout[2].Mount != "/sources" || p.Layout[2].FS != "ext4" || p.Layout[3].Number != 4 {
+		t.Fatalf("unexpected layout: %+v", p.Layout)
+	}
+	if p.Layout[1].MiB != 80*1024-512-32*1024-1024-2 {
+		t.Errorf("root did not reserve sources space: %+v", p.Layout[1])
+	}
+	h.Disks[0].Bytes = 64 * gib
+	p = makePlan(c, h)
+	if len(p.Layout) != 0 || len(p.Problems) == 0 {
+		t.Fatal("accepted a layout without enough space for root")
+	}
+}
+
 func TestInventoryBlocksMountedDescendantAndUSB(t *testing.T) {
 	devices := []blockDevice{
 		{Path: "/dev/sda", Type: "disk", Children: []blockDevice{{Path: "/dev/sda1", Type: "part", Mounts: []string{"/run/archiso/bootmnt"}}}},
